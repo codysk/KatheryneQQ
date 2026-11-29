@@ -98,6 +98,12 @@ export function segmentsToRawText(segments: unknown[]): string {
             case 'file':
                 out += '[文件]';
                 break;
+            case 'forward':
+                out += '[合并转发]';
+                break;
+            case 'video':
+                out += '[视频]';
+                break;
             default:
                 out += `[${seg.type}]`;
         }

@@ -56,7 +56,9 @@ const ELEMENT_TYPE = {
     FACE: 6,
     REPLY: 7,
     ARK: 10,
+    MFACE: 11,
     MARKDOWN: 14,
+    MULTIFORWARD: 16,
 } as const;
 
 /**
@@ -260,6 +262,8 @@ export async function ntElementsToSegments(
          * supply; without it the CDN answers 400 "invalid rkey".
          */
         resolvePicUrl?(pic: Record<string, any>): string;
+        /** Called for element types that have no OB11 mapping (diagnostics). */
+        onUnhandledElement?(elementType: number, el: Record<string, unknown>): void;
         /** Register media elements so get_image / get_record can download them. */
         rememberMedia?: (key: string, meta: {
             peer: { chatType: number; peerUid: string; guildId?: string };
@@ -394,7 +398,54 @@ export async function ntElementsToSegments(
                 });
                 break;
             }
+            case ELEMENT_TYPE.VIDEO: {
+                const ve = (el.videoElement ?? {}) as Record<string, unknown>;
+                out.push({
+                    type: 'video',
+                    data: {
+                        file: String(ve.fileName ?? ve.videoMd5 ?? ''),
+                        url: '',
+                        file_size: Number(ve.fileSize ?? 0),
+                    },
+                });
+                break;
+            }
+            case ELEMENT_TYPE.MFACE: {
+                const me = (el.marketFaceElement ?? {}) as Record<string, unknown>;
+                out.push({
+                    type: 'mface',
+                    data: {
+                        summary: String(me.faceName ?? '[商城表情]'),
+                        emoji_id: String(me.emojiId ?? ''),
+                        emoji_package_id: Number(me.emojiPackageId ?? 0),
+                        key: String(me.key ?? ''),
+                    },
+                });
+                break;
+            }
+            case ELEMENT_TYPE.MARKDOWN: {
+                const md = (el.markdownElement ?? {}) as Record<string, unknown>;
+                out.push({ type: 'markdown', data: { content: String(md.content ?? '') } });
+                break;
+            }
+            case ELEMENT_TYPE.MULTIFORWARD: {
+                // Merged-forward card. Like NapCat, expose the carrying
+                // message's id: get_forward_msg(id) resolves the root message
+                // and expands it with getMultiMsg.
+                const fe = (el.multiForwardMsgElement ?? {}) as Record<string, unknown>;
+                out.push({
+                    type: 'forward',
+                    data: {
+                        id: String(ctx.msgId ?? ''),
+                        res_id: String(fe.resId ?? ''),
+                    },
+                });
+                break;
+            }
             default:
+                // GrayTip (8) and other non-content elements are intentionally
+                // skipped; report anything else so new payloads are noticed.
+                if (t !== 8 && t !== 0) ctx.onUnhandledElement?.(t, el);
                 break;
         }
     }
@@ -439,6 +490,12 @@ export function segmentsToCQCode(segments: OB11Segment[]): string {
                 break;
             case 'file':
                 out += `[CQ:file,file=${String(d.file ?? '')}]`;
+                break;
+            case 'forward':
+                out += `[CQ:forward,id=${String(d.id ?? '')}]`;
+                break;
+            case 'video':
+                out += `[CQ:video,file=${String(d.file ?? '')}]`;
                 break;
             default:
                 out += `[CQ:${seg.type}]`;

@@ -1742,6 +1742,9 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
                 msgId: mid,
                 resolvePicUrl: (pic) => this.picUrl(pic),
                 rememberMedia: (key, meta) => this.rememberMediaElement(key, meta),
+                onUnhandledElement: (t, el) => {
+                    console.error(`[katheryne] unhandled elementType=${t} in msg ${mid}:`, JSON.stringify(el).slice(0, 600));
+                },
             },
         );
 
@@ -2717,13 +2720,27 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
                             resolvePicUrl: (pic) => self.picUrl(pic),
                             rememberMedia: (key, meta) => self.rememberMediaElement(key, meta),
                         });
-                        const senderUin = String(m.senderUin ?? self.uidToUin.get(String(m.senderUid ?? '')) ?? '');
+                        const senderUid = String(m.senderUid ?? '');
+                        const senderUin = String(m.senderUin ?? '') !== '0' && m.senderUin
+                            ? String(m.senderUin)
+                            : (self.uidToUin.get(senderUid) ?? '');
+                        // RawMessage carries the display name in sendMemberName /
+                        // sendNickName (senderNick does not exist on NT records).
+                        const nickname = String(m.sendMemberName || m.sendNickName || m.senderNick || '')
+                            || (senderUin ? ((await self.nickOfUid(senderUid, senderUin).catch(() => '')) || senderUin) : '');
+                        const userId = Number(senderUin) || senderUin;
+                        const mid = String(m.msgId ?? '');
                         nodes.push({
-                            sender: {
-                                user_id: Number(senderUin) || senderUin,
-                                nickname: String(m.senderNick ?? ''),
-                            },
+                            sender: { user_id: userId, nickname, card: String(m.sendMemberName ?? '') },
+                            user_id: userId,
                             time: Number(m.msgTime ?? 0),
+                            message_id: mid,
+                            real_id: mid,
+                            message_seq: mid,
+                            real_seq: String(m.msgSeq ?? ''),
+                            message_type: Number(m.chatType ?? 0) === 2 ? 'group' : 'private',
+                            message_format: 'array',
+                            raw_message: segmentsToCQCode(segs),
                             message: segs,
                             content: segs,
                         });
