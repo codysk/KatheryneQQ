@@ -33,6 +33,7 @@ import { LoginFlow } from '../nt/login.js';
 import { collectServices, groupPeer, c2cPeer, type SessionServices } from '../nt/session.js';
 import type { RawMessage } from '../nt/session.js';
 import { EventBus, segmentsToRawText, groupNotifyToNotice, type OB11AnyEvent } from '../onebot/events/bus.js';
+import { normalizeImageForQQ, sniffImageExt } from './imageCompat.js';
 import { parseGroupEmojiLikeSysMsg } from '../onebot/events/emojiLike.js';
 import { ntElementsToSegments, segmentsToCQCode, type OB11Segment } from '../onebot/message/segments.js';
 import { NetworkManager, type NetworkConfig } from '../onebot/network/index.js';
@@ -74,16 +75,6 @@ function loadConfig(): KatheryneConfig {
 }
 
 type Phase = ConsoleRuntimeState['phase'];
-
-/** Detect common image formats from magic bytes (for extension-less base64). */
-function sniffImageExt(buf: Buffer): string | undefined {
-    if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png';
-    if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
-    if (buf.length >= 6 && buf.subarray(0, 3).toString('ascii') === 'GIF') return 'gif';
-    if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return 'webp';
-    if (buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4d) return 'bmp';
-    return undefined;
-}
 
 /** Detect common audio formats from magic bytes. */
 function sniffAudioExt(buf: Buffer): string | undefined {
@@ -1847,7 +1838,8 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
         const defaultExt = kind === 'record' ? 'silk' : 'png';
         const writeTemp = (buf: Buffer, extHint?: string): string => {
             if (!buf.length) throw new Error('empty media data');
-            const ext = String(extHint || sniff(buf) || defaultExt).replace(/^\./, '').replace(/[^a-z0-9]/gi, '') || defaultExt;
+            // Always prefer magic-byte detection over untrusted MIME/filename hints.
+            const ext = String(sniff(buf) || extHint || defaultExt).replace(/^\./, '').replace(/[^a-z0-9]/gi, '') || defaultExt;
             const prefix = kind === 'record' ? 'katheryne-ptt' : 'katheryne-img';
             const file = path.join(dir, `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`);
             fs.writeFileSync(file, buf);
@@ -2008,69 +2000,82 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
     }
 
     /**
-     * Prepare a local image for sending: compute md5/size, ask the kernel
-     * for the rich-media path, copy the file there (NapCat-compatible flow).
+     * Prepare a local image for sending: normalize format/color-space/animation
+     * for universal QQ client compatibility, compute md5/size/dimensions/picType,
+     * ask the kernel for the rich-media staging path, and write the file there.
      */
-    private async prepareImageElement(sourcePath: string): Promise<Record<string, unknown>> {
+    private async prepareImageElement(
+        sourcePath: string,
+        opts?: { picSubType?: number; summary?: string; original?: boolean },
+    ): Promise<Record<string, unknown>> {
         const crypto = await import('node:crypto');
-        const fs = await import('node:fs');
-        const path = await import('node:path');
-        const data = fs.readFileSync(sourcePath);
+        const rawData = fs.readFileSync(sourcePath);
+        const tempDir = this.downloadTempPath && fs.existsSync(this.downloadTempPath)
+            ? this.downloadTempPath
+            : os.tmpdir();
+        const norm = await normalizeImageForQQ(rawData, { tempDir, allowAnimation: true });
+        if (norm.transcoded) {
+            console.error(
+                `[katheryne] image normalized (${norm.reason}): ${rawData.length} -> ${norm.data.length} bytes, ${norm.width}x${norm.height}, picType=${norm.picType}`,
+            );
+        }
+
+        const data = norm.data;
         const md5 = crypto.createHash('md5').update(data).digest('hex');
         const fileSize = data.length;
-        const fileName = path.basename(sourcePath);
+        // Canonical <md5>.<ext> name ensures extension always matches true bytes & picType.
+        const fileName = `${md5}.${norm.ext}`;
+        const picSubType = Number(opts?.picSubType ?? 0) || 0;
+        const summary = String(opts?.summary ?? '');
+        const original = norm.animated ? true : (opts?.original ?? true);
+
         const msgService = this.services?.msg;
-        let mediaPath = sourcePath;
+        let mediaPath = '';
         try {
-            mediaPath = await (msgService as any).getRichMediaFilePathForGuild({
+            const p = await (msgService as any).getRichMediaFilePathForGuild({
                 md5HexStr: md5,
                 fileName,
                 elementType: 2, // PIC
-                elementSubType: 0,
+                elementSubType: picSubType,
                 thumbSize: 0,
                 needCreate: true,
                 downloadType: 1,
                 file_uuid: '',
             });
-            if (mediaPath && mediaPath !== sourcePath) {
-                fs.mkdirSync(path.dirname(String(mediaPath)), { recursive: true });
-                fs.copyFileSync(sourcePath, String(mediaPath));
+            if (p) {
+                mediaPath = String(p);
+                fs.mkdirSync(path.dirname(mediaPath), { recursive: true });
+                fs.writeFileSync(mediaPath, data);
             }
-        } catch { /* fall back to original path */ }
-        // read PNG/JPEG dimensions
-        let width = 0, height = 0;
-        try {
-            if (data[0] === 0x89 && data[1] === 0x50) { // PNG
-                width = data.readUInt32BE(16); height = data.readUInt32BE(20);
-            } else if (data[0] === 0xFF && data[1] === 0xD8) { // JPEG
-                let off = 2;
-                while (off < data.length - 8) {
-                    if (data[off] !== 0xFF) { off++; continue; }
-                    const marker = data[off + 1];
-                    if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
-                        height = data.readUInt16BE(off + 5); width = data.readUInt16BE(off + 7); break;
-                    }
-                    off += 2 + data.readUInt16BE(off + 2);
-                }
+        } catch { /* fall back to local staging path */ }
+
+        if (!mediaPath) {
+            if (!norm.transcoded && path.extname(sourcePath).toLowerCase() === `.${norm.ext}`) {
+                mediaPath = sourcePath;
+            } else {
+                fs.mkdirSync(tempDir, { recursive: true });
+                mediaPath = path.join(tempDir, `katheryne-img-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${norm.ext}`);
+                fs.writeFileSync(mediaPath, data);
             }
-        } catch { /* dims unknown */ }
+        }
+
         return {
             elementType: 2,
             elementId: '',
             picElement: {
                 md5HexStr: md5,
                 fileSize: String(fileSize),
-                picWidth: width,
-                picHeight: height,
+                picWidth: norm.width,
+                picHeight: norm.height,
                 fileName,
-                sourcePath: String(mediaPath),
-                original: true,
-                picType: 0,
-                picSubType: 0,
+                sourcePath: mediaPath,
+                original,
+                picType: norm.picType,
+                picSubType,
                 fileUuid: '',
                 fileSubId: '',
                 thumbFileSize: 0,
-                summary: '',
+                summary,
             },
         };
     }
@@ -2245,7 +2250,11 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
                         if (!alt || alt === src) throw e;
                         local = await self.materializeMediaSource(alt, 'image');
                     }
-                    elements[i] = await self.prepareImageElement(local) as never;
+                    elements[i] = await self.prepareImageElement(local, {
+                        picSubType: Number(pic?.picSubType ?? 0) || 0,
+                        summary: String(pic?.summary ?? ''),
+                        original: pic?.original === undefined ? true : Boolean(pic.original),
+                    }) as never;
                 }
                 let msgId = '';
                 try {
@@ -2652,7 +2661,18 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
             },
             async setGroupAvatar(groupCode, file) {
                 const group = self.requireServices().group;
-                kernelOp('setHeader', await group.setHeader(groupCode, file));
+                const local = await self.materializeMediaSource(file, 'image');
+                const tempDir = self.downloadTempPath && fs.existsSync(self.downloadTempPath)
+                    ? self.downloadTempPath
+                    : os.tmpdir();
+                const norm = await normalizeImageForQQ(fs.readFileSync(local), { tempDir, allowAnimation: false });
+                let workPath = local;
+                if (norm.transcoded || path.extname(local).toLowerCase() !== `.${norm.ext}`) {
+                    fs.mkdirSync(tempDir, { recursive: true });
+                    workPath = path.join(tempDir, `katheryne-avatar-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${norm.ext}`);
+                    fs.writeFileSync(workPath, norm.data);
+                }
+                kernelOp('setHeader', await group.setHeader(groupCode, workPath));
             },
             async handleFriendRequest(flag, accept) {
                 const buddy = self.requireServices().buddy;

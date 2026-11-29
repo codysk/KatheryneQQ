@@ -173,6 +173,10 @@ export async function segmentsToNtElements(
                 break;
             }
             case 'image': {
+                const origRaw = d.original;
+                const original = origRaw === undefined
+                    ? true
+                    : !['0', 'false', ''].includes(String(origRaw).toLowerCase());
                 out.push({
                     elementType: ELEMENT_TYPE.PIC,
                     picElement: {
@@ -182,10 +186,11 @@ export async function segmentsToNtElements(
                         picHeight: 0,
                         fileName: String(d.file ?? 'image'),
                         sourcePath: String(d.file ?? ''),
-                        original: Boolean(d.original),
+                        original,
                         picType: Number(d.picType ?? 0),
-                        picSubType: Number(d.subType ?? 0),
+                        picSubType: Number(d.subType ?? d.sub_type ?? 0),
                         picSubUrl: String(d.url ?? ''),
+                        summary: String(d.summary ?? ''),
                         previewThumb: '',
                         picExt: /\.(png|gif|jpg|jpeg|webp|bmp)$/i.exec(String(d.file ?? ''))?.[1] ?? 'png',
                     },
