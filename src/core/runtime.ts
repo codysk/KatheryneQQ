@@ -138,7 +138,7 @@ class KatheryneRuntime {
         peer: { chatType: number; peerUid: string; guildId?: string };
         msgId: string;
         elementId: string;
-        kind: 'image' | 'record';
+        kind: 'image' | 'record' | 'file';
         fileName?: string;
         fileSize?: number;
         url?: string;
@@ -1467,7 +1467,7 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
         peer: { chatType: number; peerUid: string; guildId?: string };
         msgId: string;
         elementId: string;
-        kind: 'image' | 'record';
+        kind: 'image' | 'record' | 'file';
         fileName?: string;
         fileSize?: number;
         url?: string;
@@ -1810,40 +1810,55 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
     }
 
     /**
-     * Turn a flexible image source into a local file the kernel can ingest.
-     * Accepts absolute paths, file://, data: URIs (base64 or percent-encoded),
-     * base64://, bare base64 image bodies, and http(s) URLs (downloaded).
+     * Turn a flexible media/file source into a local file the kernel can ingest.
+     * Accepts absolute/relative paths, file://, data: URIs (base64 or
+     * percent-encoded), base64://, bare base64 image/audio bodies, and http(s)
+     * URLs (downloaded).
      */
-    private async materializeMediaSource(src: string, kind: 'image' | 'record' = 'image'): Promise<string> {
+    private async materializeMediaSource(
+        src: string,
+        kind: 'image' | 'record' | 'file' = 'image',
+        nameHint?: string,
+    ): Promise<string> {
         const raw = String(src ?? '').trim();
-        if (!raw) throw new Error('empty image source');
+        if (!raw) throw new Error(`empty ${kind} source`);
         if (raw.startsWith('/')) {
-            if (!fs.existsSync(raw)) throw new Error(`image file not found: ${raw}`);
+            if (!fs.existsSync(raw)) throw new Error(`${kind} file not found: ${raw}`);
             return raw;
         }
         if (/^file:\/\//i.test(raw)) {
             const { fileURLToPath } = await import('node:url');
             const p = fileURLToPath(raw);
-            if (!fs.existsSync(p)) throw new Error(`image file not found: ${p}`);
+            if (!fs.existsSync(p)) throw new Error(`${kind} file not found: ${p}`);
             return p;
         }
-        // Received-image file name: reuse the indexed local path or URL.
+        // Existing relative local file path (e.g. "./foo.png" or "assets/a.zip").
         if (!/^(data:|base64:|https?:)/i.test(raw)) {
+            const resolved = path.resolve(raw);
+            try {
+                if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) return resolved;
+            } catch { /* not a local file */ }
+            // Received media file name / file_id: reuse indexed local path or URL.
             const meta = this.mediaIndex.get(raw);
             if (meta?.localPath && fs.existsSync(meta.localPath)) return meta.localPath;
-            if (meta?.url) return await this.materializeMediaSource(meta.url, kind);
+            if (meta?.url) return await this.materializeMediaSource(meta.url, kind, nameHint);
         }
         const dir = this.downloadTempPath && fs.existsSync(this.downloadTempPath)
             ? this.downloadTempPath
             : os.tmpdir();
         fs.mkdirSync(dir, { recursive: true });
-        const sniff = kind === 'record' ? sniffAudioExt : sniffImageExt;
-        const defaultExt = kind === 'record' ? 'silk' : 'png';
+        const sniff = kind === 'record' ? sniffAudioExt : kind === 'image' ? sniffImageExt : (() => undefined);
+        const defaultExt = kind === 'record' ? 'silk' : kind === 'image' ? 'png' : 'bin';
+        const hintExt = nameHint ? path.extname(path.basename(nameHint)).replace(/^\./, '') : '';
         const writeTemp = (buf: Buffer, extHint?: string): string => {
-            if (!buf.length) throw new Error('empty media data');
-            // Always prefer magic-byte detection over untrusted MIME/filename hints.
-            const ext = String(sniff(buf) || extHint || defaultExt).replace(/^\./, '').replace(/[^a-z0-9]/gi, '') || defaultExt;
-            const prefix = kind === 'record' ? 'katheryne-ptt' : 'katheryne-img';
+            if (!buf.length) throw new Error(`empty ${kind} data`);
+            // For image/audio, prefer magic-byte detection over untrusted MIME hints.
+            // For generic files, prefer explicit filename/MIME hint.
+            const chosen = kind === 'file'
+                ? (hintExt || extHint || defaultExt)
+                : (sniff(buf) || extHint || hintExt || defaultExt);
+            const ext = String(chosen).replace(/^\./, '').replace(/[^a-z0-9]/gi, '') || defaultExt;
+            const prefix = kind === 'record' ? 'katheryne-ptt' : kind === 'file' ? 'katheryne-file' : 'katheryne-img';
             const file = path.join(dir, `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`);
             fs.writeFileSync(file, buf);
             return file;
@@ -1859,16 +1874,15 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
         if (/^base64:\/\//i.test(raw)) {
             return writeTemp(Buffer.from(raw.replace(/^base64:\/\//i, '').replace(/\s+/g, ''), 'base64'));
         }
-        // Bare base64 body (only when it clearly decodes to image/audio).
-        if (!/[\\/:]/.test(raw) && /^[A-Za-z0-9+/=\s]+$/.test(raw) && raw.replace(/\s+/g, '').length > 100) {
+        // Bare base64 body (for image/audio only when magic bytes match).
+        if (kind !== 'file' && !/[\\/:]/.test(raw) && /^[A-Za-z0-9+/=\s]+$/.test(raw) && raw.replace(/\s+/g, '').length > 100) {
             const buf = Buffer.from(raw.replace(/\s+/g, ''), 'base64');
             const ext = sniff(buf);
             if (ext) return writeTemp(buf, ext);
         }
         if (/^https?:\/\//i.test(raw)) {
-            // Re-sending an image we received: the CDN URL may need QQ's
-            // internal downloader (plain fetch gets 400), so reuse the
-            // indexed element path first.
+            // Re-sending a media file we received: QQ CDN URLs may need QQ's
+            // internal downloader, so reuse the indexed element path first.
             for (const meta of this.mediaIndex.values()) {
                 if (meta.url !== raw) continue;
                 if (meta.localPath && fs.existsSync(meta.localPath)) return meta.localPath;
@@ -1877,17 +1891,25 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
                 }
                 break;
             }
-            const res = await fetch(raw, { redirect: 'follow', signal: AbortSignal.timeout(30_000) });
+            const maxBytes = kind === 'file' ? 100 * 1024 * 1024 : 20 * 1024 * 1024;
+            const timeoutMs = kind === 'file' ? 120_000 : 30_000;
+            const res = await fetch(raw, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
             if (!res.ok) {
                 throw new Error(`media download failed: HTTP ${res.status} (QQ CDN URLs may only be downloadable by the client; use a local path/base64 instead)`);
             }
             const declared = Number(res.headers.get('content-length') ?? 0);
-            if (declared > 20 * 1024 * 1024) throw new Error('media too large (>20MB)');
+            if (declared > maxBytes) throw new Error(`media too large (>${Math.round(maxBytes / 1048576)}MB)`);
             const buf = Buffer.from(await res.arrayBuffer());
-            if (buf.length > 20 * 1024 * 1024) throw new Error('media too large (>20MB)');
+            if (buf.length > maxBytes) throw new Error(`media too large (>${Math.round(maxBytes / 1048576)}MB)`);
             const ctype = (res.headers.get('content-type') ?? '').split(';')[0];
-            const mimeExt = /^(image|audio)\//.test(ctype) ? ctype.split('/')[1] : '';
-            return writeTemp(buf, mimeExt);
+            let extHint = /^(image|audio)\//.test(ctype) ? ctype.split('/')[1] : '';
+            if (!extHint && kind === 'file') {
+                const cd = res.headers.get('content-disposition') ?? '';
+                const cdName = /filename\*?=(?:UTF-8'')?["']?([^"';]+)/i.exec(cd)?.[1];
+                const urlName = (() => { try { return path.basename(new URL(raw).pathname); } catch { return ''; } })();
+                extHint = path.extname(cdName || urlName).replace(/^\./, '');
+            }
+            return writeTemp(buf, extHint);
         }
         throw new Error(`unsupported media source: ${raw.slice(0, 48)}`);
     }
@@ -2083,6 +2105,65 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
         };
     }
 
+    /**
+     * Prepare a local file/document for sending (NapCat-compatible flow):
+     * validate non-empty size, compute md5, stage into kernel rich-media path
+     * via getRichMediaFilePathForGuild, and return elementType=3 fileElement.
+     */
+    private async prepareFileElement(
+        sourcePath: string,
+        opts?: { fileName?: string; folderId?: string },
+    ): Promise<Record<string, unknown>> {
+        const crypto = await import('node:crypto');
+        const st = fs.statSync(sourcePath);
+        if (!st.isFile()) throw new Error(`not a regular file: ${sourcePath}`);
+        const fileSize = st.size;
+        if (fileSize === 0) throw new Error('cannot send empty file (0 bytes)');
+
+        const md5 = await new Promise<string>((resolve, reject) => {
+            const hash = crypto.createHash('md5');
+            const stream = fs.createReadStream(sourcePath);
+            stream.on('data', (chunk) => hash.update(chunk));
+            stream.on('end', () => resolve(hash.digest('hex')));
+            stream.on('error', reject);
+        });
+
+        const rawName = (opts?.fileName ?? '').trim();
+        const fileName = (rawName ? path.basename(rawName) : '') || path.basename(sourcePath) || `${md5}.bin`;
+        const folderId = String(opts?.folderId ?? '');
+        const msgService = this.services?.msg;
+        let mediaPath = sourcePath;
+        try {
+            const p = await (msgService as any).getRichMediaFilePathForGuild({
+                md5HexStr: md5,
+                fileName,
+                elementType: 3, // FILE
+                elementSubType: 0,
+                thumbSize: 0,
+                needCreate: true,
+                downloadType: 1,
+                file_uuid: '',
+            });
+            if (p) {
+                const target = path.isAbsolute(String(p)) ? String(p) : path.resolve(String(p));
+                fs.mkdirSync(path.dirname(target), { recursive: true });
+                if (target !== sourcePath) fs.copyFileSync(sourcePath, target);
+                mediaPath = target;
+            }
+        } catch { /* fall back to original local path */ }
+
+        return {
+            elementType: 3,
+            elementId: '',
+            fileElement: {
+                fileName,
+                folderId,
+                filePath: mediaPath,
+                fileSize: String(fileSize),
+            },
+        };
+    }
+
     // ---------------- action context ----------------
 
     private requireServices(): SessionServices {
@@ -2224,10 +2305,10 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
             },
             async sendMessage(peer, elements) {
                 const svc = self.requireServices().msg;
-                // Kernel sendMsg signature (mirrors official client):
-                //   sendMsg('0', peer, elements, attrMap)
-                // and peer.guildId must carry a generated unique msg id.
-                // Prepare local-file image segments before hitting the kernel.
+                if (!Array.isArray(elements) || elements.length === 0) {
+                    throw new Error('empty message: no supported segments to send');
+                }
+                // Prepare media/file elements before hitting the kernel.
                 for (let i = 0; i < elements.length; i++) {
                     const el = elements[i] as Record<string, unknown>;
                     if (el?.elementType === 4) {
@@ -2237,6 +2318,23 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
                             const local = await self.materializeMediaSource(src, 'record');
                             elements[i] = await self.preparePttElement(local, Number(ptt?.duration ?? 0)) as never;
                         }
+                        continue;
+                    }
+                    if (el?.elementType === 3) {
+                        const fe = el.fileElement as Record<string, unknown> | undefined;
+                        const src = String(fe?.filePath ?? '');
+                        const fileName = String(fe?.fileName ?? '');
+                        const folderId = String(fe?.folderId ?? '');
+                        if (!src) throw new Error('file element missing filePath');
+                        let local: string;
+                        try {
+                            local = await self.materializeMediaSource(src, 'file', fileName || undefined);
+                        } catch (e) {
+                            const alt = String(fe?.fileSubUrl ?? '');
+                            if (!alt || alt === src) throw e;
+                            local = await self.materializeMediaSource(alt, 'file', fileName || undefined);
+                        }
+                        elements[i] = await self.prepareFileElement(local, { fileName, folderId }) as never;
                         continue;
                     }
                     if (el?.elementType !== 2) continue;
@@ -2259,39 +2357,103 @@ msgService.sendSsoCmdReqByContend(full, packet.toString('latin1')),
                         original: pic?.original === undefined ? true : Boolean(pic.original),
                     }) as never;
                 }
-                let msgId = '';
-                try {
-                    const msf = self.requireServices().msf;
-                    const serverTime = msf.getServerTime();
-                    msgId = String(await svc.generateMsgUniqueId(peer.chatType, serverTime));
-                } catch {
-                    msgId = String(Date.now());
-                }
-                const peerWithId = { ...peer, guildId: msgId };
-                // The kernel-assigned msgId arrives via onAddSendMsg; capture it.
-                const realId = new Promise<string>((resolve) => {
-                    const listener = {
-                        onAddSendMsg: (m: Record<string, unknown>) => {
-                            // match by our generated id (kernel echoes it in guildId field)
-                            const rec = JSON.stringify(m);
-                            if (rec.includes(msgId)) {
-                                resolve(String(m.msgId ?? ''));
-                                svc.removeKernelMsgListener?.(listener as never);
-                            }
-                        },
-                    };
+
+                // QQNT does not allow mixing fileElement (type 3) with other elements
+                // in a single sendMsg call; split cleanly into batches if mixed.
+                const fileEls = elements.filter((e) => (e as Record<string, unknown>)?.elementType === 3);
+                const otherEls = elements.filter((e) => (e as Record<string, unknown>)?.elementType !== 3);
+                const batches: unknown[][] = [];
+                if (otherEls.length) batches.push(otherEls);
+                for (const fe of fileEls) batches.push([fe]);
+
+                const sendOneBatch = async (batch: unknown[]): Promise<{ msgId: string; fileId?: string }> => {
+                    const isFileBatch = batch.length === 1 && (batch[0] as Record<string, unknown>)?.elementType === 3;
+                    let msgId = '';
                     try {
-                        svc.addKernelMsgListener(listener);
-                    } catch { /* ignore */ }
-                    setTimeout(() => resolve(''), 8000);
-                });
-                const r = await svc.sendMsg('0', peerWithId, elements, new Map());
-                const real = await realId;
-                const finalId = real || String(r?.result?.msgId ?? msgId);
-                // cache for message_id-only actions (recall/get_msg)
-                self.rememberMsgId(finalId);
-                self.msgPeerCache.set(finalId, { chatType: peer.chatType, peerUid: peer.peerUid });
-                return { msgId: finalId };
+                        const msf = self.requireServices().msf;
+                        const serverTime = msf.getServerTime();
+                        msgId = String(await svc.generateMsgUniqueId(peer.chatType, serverTime));
+                    } catch {
+                        msgId = String(Date.now());
+                    }
+                    const peerWithId = { ...peer, guildId: msgId };
+                    const timeoutMs = isFileBatch ? 120_000 : 12_000;
+
+                    // Wait for real kernel confirmation (sendStatus 2/3 = sent, 0 = failed).
+                    // For file uploads, onAddSendMsg fires with sendStatus=1 (sending) and
+                    // onMsgInfoListUpdate fires once upload finishes with status=2 & fileUuid.
+                    const outcome = new Promise<{ msgId: string; fileId?: string; failed?: boolean; timedOut?: boolean }>((resolve) => {
+                        let settled = false;
+                        let seenMsgId = '';
+                        let listenerId: unknown = null;
+                        const finish = (res: { msgId: string; fileId?: string; failed?: boolean; timedOut?: boolean }) => {
+                            if (settled) return;
+                            settled = true;
+                            clearTimeout(timer);
+                            try {
+                                if (listenerId !== null) svc.removeKernelMsgListener?.(listenerId as never);
+                            } catch { /* ignore */ }
+                            resolve(res);
+                        };
+                        const inspectRecord = (m: Record<string, unknown>) => {
+                            if (!m || typeof m !== 'object') return;
+                            const mid = String(m.msgId ?? '');
+                            const match = String(m.guildId ?? '') === msgId
+                                || (seenMsgId && mid === seenMsgId)
+                                || JSON.stringify(m).includes(msgId);
+                            if (!match) return;
+                            if (mid) seenMsgId = mid;
+                            const status = Number(m.sendStatus ?? -1);
+                            const els = (m.elements ?? []) as Array<Record<string, any>>;
+                            const fileUuid = els.find((e) => e?.fileElement)?.fileElement?.fileUuid;
+                            if (status === 0) {
+                                finish({ msgId: seenMsgId || msgId, failed: true });
+                            } else if (status === 2 || status === 3 || (!isFileBatch && mid && status === -1)) {
+                                finish({
+                                    msgId: seenMsgId || msgId,
+                                    fileId: fileUuid ? String(fileUuid) : undefined,
+                                });
+                            }
+                        };
+                        const listener = listenerProxy({
+                            onAddSendMsg: (m: Record<string, unknown>) => {
+                                inspectRecord(m);
+                            },
+                            onMsgInfoListUpdate: (list: Array<Record<string, unknown>>) => {
+                                if (!Array.isArray(list)) return;
+                                for (const m of list) inspectRecord(m);
+                            },
+                        });
+                        try {
+                            listenerId = svc.addKernelMsgListener(listener);
+                        } catch { /* ignore */ }
+                        const timer = setTimeout(() => {
+                            finish({ msgId: seenMsgId, timedOut: true });
+                        }, timeoutMs);
+                    });
+
+                    const r = await svc.sendMsg('0', peerWithId, batch, new Map());
+                    if (r && typeof r.result === 'number' && r.result !== 0) {
+                        throw new Error(`sendMsg rejected by kernel: code=${r.result} ${String(r.errMsg ?? '')}`.trim());
+                    }
+                    const res = await outcome;
+                    if (res.failed) {
+                        throw new Error(isFileBatch ? 'file upload/send failed (kernel sendStatus=0)' : 'message send failed (kernel sendStatus=0)');
+                    }
+                    if (isFileBatch && res.timedOut && !res.msgId) {
+                        throw new Error('file send timed out without kernel acknowledgement');
+                    }
+                    const finalId = res.msgId || String(r?.result?.msgId ?? msgId);
+                    self.rememberMsgId(finalId);
+                    self.msgPeerCache.set(finalId, { chatType: peer.chatType, peerUid: peer.peerUid });
+                    return { msgId: finalId, fileId: res.fileId };
+                };
+
+                let lastResult: { msgId: string; fileId?: string } = { msgId: '' };
+                for (const batch of batches) {
+                    lastResult = await sendOneBatch(batch);
+                }
+                return lastResult;
             },
             async deleteMsg(peer, msgId) {
                 const svc = self.requireServices().msg;

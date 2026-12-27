@@ -6,8 +6,8 @@ QQ Linux 官方下载页（`https://im.qq.com/index/#/linux`）的下载不是�
 ## 页面流程
 
 1. SPA 加载版本配置：
-   `GET https://qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json`
-   （旧版静态页用 `.../rainbow/linuxConfig.js` JSONP，内容相同）
+   `GET https://im.qq.com/proxy/domain/qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json?t=<ts>`
+   （备用直连 CDN `https://qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json` 与旧版 `linuxConfig.js`）
    → `{ Linux: { version, updateDate, x64DownloadUrl{deb,appimage,rpm}, ... } }`
 2. 点击下载时，SPA 先调用**同源签名接口**，再把返回的签名 URL 塞进隐藏 iframe
    （`sandbox="allow-downloads"`）触发浏览器下载。

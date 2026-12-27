@@ -227,6 +227,25 @@ export async function segmentsToNtElements(
                 });
                 break;
             }
+            case 'file':
+            case 'document': {
+                const fileSrc = String(d.file ?? d.path ?? d.url ?? '').trim();
+                const altUrl = String(d.url ?? '').trim();
+                const fileName = String(d.name ?? d.fileName ?? d.filename ?? '').trim();
+                const folderId = String(d.folder ?? d.folder_id ?? d.folderId ?? '').trim();
+                if (!fileSrc && !altUrl) throw new Error('file segment requires file, path, or url');
+                out.push({
+                    elementType: ELEMENT_TYPE.FILE,
+                    fileElement: {
+                        fileName,
+                        filePath: fileSrc || altUrl,
+                        fileSubUrl: altUrl,
+                        folderId,
+                        fileSize: '0',
+                    },
+                });
+                break;
+            }
             case 'forward': {
                 // Multi-message forwarding is a separate kernel call; surfaced
                 // through send_forward_msg in later phases.
@@ -269,7 +288,7 @@ export async function ntElementsToSegments(
             peer: { chatType: number; peerUid: string; guildId?: string };
             msgId: string;
             elementId: string;
-            kind: 'image' | 'record';
+            kind: 'image' | 'record' | 'file';
             fileName?: string;
             fileSize?: number;
             url?: string;
@@ -313,26 +332,39 @@ export async function ntElementsToSegments(
                 // directly downloadable for appid 1406/1407).
                 const url = (ctx.resolvePicUrl?.(pe) as string | undefined)
                     || String(pe.picSubUrl ?? pe.url ?? '');
-                const imgKey = String(pe.fileName ?? pe.md5HexStr ?? '');
+                const rawKey = String(pe.fileName ?? pe.md5HexStr ?? '');
+                const picType = Number(pe.picType ?? 0);
+                // QQNT frequently names inbound GIFs (picType=2000) as "<MD5>.jpg"
+                // or "<MD5>.png", causing downstream sticker caches to treat them
+                // as static images. Normalize the reported extension to .gif.
+                let imgKey = rawKey;
+                if (picType === 2000 && imgKey && !/\.gif$/i.test(imgKey)) {
+                    imgKey = /\.[a-z0-9]+$/i.test(imgKey)
+                        ? imgKey.replace(/\.[a-z0-9]+$/i, '.gif')
+                        : `${imgKey}.gif`;
+                }
                 out.push({
                     type: 'image',
                     data: {
                         file: imgKey,
                         url,
                         file_size: Number(pe.fileSize ?? 0),
+                        ...(pe.picSubType !== undefined ? { sub_type: Number(pe.picSubType) } : {}),
                     },
                 });
                 if (imgKey && ctx.msgId && ctx.peer && ctx.rememberMedia) {
-                    ctx.rememberMedia(imgKey, {
+                    const meta = {
                         peer: ctx.peer,
                         msgId: ctx.msgId,
                         elementId: String(el.elementId ?? ''),
-                        kind: 'image',
+                        kind: 'image' as const,
                         fileName: imgKey,
                         fileSize: Number(pe.fileSize ?? 0),
                         url,
                         localPath: String(pe.sourcePath ?? pe.filePath ?? ''),
-                    });
+                    };
+                    ctx.rememberMedia(imgKey, meta);
+                    if (rawKey && rawKey !== imgKey) ctx.rememberMedia(rawKey, meta);
                 }
                 break;
             }
@@ -389,13 +421,29 @@ export async function ntElementsToSegments(
             }
             case ELEMENT_TYPE.FILE: {
                 const fe = (el.fileElement ?? {}) as Record<string, unknown>;
+                const fname = String(fe.fileName ?? '');
+                const fileId = String(fe.fileUuid ?? '');
                 out.push({
                     type: 'file',
                     data: {
-                        file: String(fe.fileName ?? ''),
+                        file: fname,
+                        file_id: fileId,
                         file_size: Number(fe.fileSize ?? 0),
+                        ...(fe.fileBizId ? { busid: Number(fe.fileBizId) } : {}),
                     },
                 });
+                if ((fname || fileId) && ctx.msgId && ctx.peer && ctx.rememberMedia) {
+                    const key = fileId || fname;
+                    ctx.rememberMedia(key, {
+                        peer: ctx.peer,
+                        msgId: ctx.msgId,
+                        elementId: String(el.elementId ?? ''),
+                        kind: 'file',
+                        fileName: fname,
+                        fileSize: Number(fe.fileSize ?? 0),
+                        localPath: String(fe.filePath ?? ''),
+                    });
+                }
                 break;
             }
             case ELEMENT_TYPE.VIDEO: {

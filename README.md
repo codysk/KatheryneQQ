@@ -14,7 +14,7 @@ OneBot v11 机器人框架，面向 **QQNT Linux**（3.2.X），通过 NT 内核
 - **无 asar 解密、不修改磁盘二进制**：只改明文 `resources/app/package.json` 的 `main` 字段
 - **默认进程足迹极小**：无代码 trampoline；仅 1 个约 17KB 的原生插件在首次 poke 时懒加载并常驻，改 16 字节 RELRO 表项并恢复页权限（详见 [docs/poke.md](docs/poke.md)）
 - **无 renderer 注入**：headless 直接驱动内核，QQ 渲染进程不启动
-- **消息段**：text / at / face / image / record / reply / json / file（`file` 目前只支持接收群文件消息，发送会被忽略）；字符串消息按 CQ 码解析（`auto_escape` 可关闭）；图片支持本地路径、`data:` URI、`base64://`、HTTP(S) URL；语音支持 SILK 直发、WAV 内置转码，其它格式/采样率经 ffmpeg 转换
+- **消息段**：text / at / face / image / record / reply / json / file（及 `document` 别名，支持私聊与群聊收发）/ forward；字符串消息按 CQ 码解析（`auto_escape` 可关闭）；图片/文件支持绝对与相对本地路径、`file://`、`data:` URI、`base64://`、HTTP(S) URL；图片自动兼容转码（动图 WebP/APNG→GIF、静图兼容格式、EXIF 纠偏）；语音支持 SILK 直发、WAV 内置转码，其它格式/采样率经 ffmpeg 转换
 - **事件**：message / message_sent / notice（撤回、戳一戳、表情回应、群变动、群文件、群名片、禁言）/ request / meta_event，字段与 NapCat 对齐（`sender.role`、CQ `raw_message`、`message_seq`/`real_seq`、30s 心跳）
 
 ## 兼容性
@@ -22,7 +22,7 @@ OneBot v11 机器人框架，面向 **QQNT Linux**（3.2.X），通过 NT 内核
 | 项目 | 说明 |
 |---|---|
 | 平台 | Linux x86_64（AppImage / deb / rpm） |
-| QQ 版本 | **3.2.35-54395**（已验证）。其它 3.2.x 未逐一验证，消息/群管等核心内核 API 通常可用；**poke 的白名单 RVA 是版本相关的**，未命中时动作返回 `poke send failed`，日志会说明 whitelist 原因 |
+| QQ 版本 | **3.2.36-55723**（已验证）与 **3.2.35-54395**（已验证）。poke 白名单采用运行时动态 RELRO 扫描，不依赖硬编码 RVA，兼容 3.2.35 / 3.2.36 及后续版本 |
 | Node | ≥ 20（构建用；运行在 QQ 自带 Electron 内） |
 | 构建依赖 | gcc + Node 头文件（编译约 17KB 的原生插件）；非 WAV/SILK 或非标准采样率语音需要系统 ffmpeg（Docker 镜像已内置） |
 
@@ -48,7 +48,7 @@ QQNT Linux 版的 Electron 主进程从 `resources/app/package.json` 的 `main` 
 
 ```bash
 # AppImage（推荐）
-./QQ_3.2.35_x86_64.AppImage --appimage-extract
+./QQ_3.2.36_x86_64.AppImage --appimage-extract
 # 得到 squashfs-root/，即 QQ 根目录
 
 # 或 deb/rpm 安装后的 /opt/QQ
@@ -64,7 +64,7 @@ npm run build          # tsc + 编译原生插件 → dist/
 node dist/installer/install.js /path/to/QQRoot
 
 # 未安装 QQ：安装器会自动从腾讯官方下载当前最新 Linux 版并解包
-# （版本以官方 linuxConfig.js 为准，不固定为 3.2.35；默认 AppImage，
+# （版本以官方 pcConfig.json 为准，不固定为 3.2.36；默认 AppImage，
 #  存到 ~/.local/share/katheryneqq/qq/）
 node dist/installer/install.js
 # 跳过已安装 QQ 检测，走官方下载（已有缓存/解包则复用）/ 指定镜像源：
@@ -111,7 +111,7 @@ KATHERYNE_CONFIG=./config.json /path/to/QQRoot/qq --no-sandbox --headless
 
 ```bash
 # 1. 宿主机解包 QQ
-./QQ_3.2.35_x86_64.AppImage --appimage-extract   # → squashfs-root/
+./QQ_3.2.36_x86_64.AppImage --appimage-extract   # → squashfs-root/
 
 # 2. 构建镜像（网络受限时可换 apt 镜像：
 #    --build-arg APT_MIRROR=mirrors.aliyun.com）
@@ -167,9 +167,9 @@ docker run -d --name katheryne \
 
 `message_id` 是 19 位雪花 ID 的**十进制字符串**（JSON number 会丢精度）。若客户端仍把它转成 Number 再传回，`get_msg`/`delete_msg`/`get_msg_history` 会先按精度误差窗口尝试还原；`get_msg` 仅在唯一匹配时成功，多个候选或无法匹配时返回带提示的 `message not found`（其余接口按内核结果处理）。
 
-### ✅ 已实测通过（35）
+### ✅ 已实测通过（39）
 
-`send_private_msg`、`send_group_msg`、`send_msg`、`delete_msg`（真撤回）、`get_msg`、`get_msg_history`、`mark_msg_as_read`、`get_login_info`、`get_friend_list`、`get_stranger_info`、`send_like`、`get_group_list`、`get_group_info`、`get_group_info_simple`、`get_group_member_list`、`get_group_member_info`、`set_group_ban`、`set_group_whole_ban`、`set_group_card`、`set_group_name`、`set_group_avatar`、`can_send_image`、`can_send_record`、`get_version_info`、`get_status`、`get_cookies`、`get_csrf_token`、`get_credentials`、`clean_cache`、`get_group_msg_history`、`get_friend_msg_history`、`set_msg_emoji_like`、`fetch_emoji_like`、`group_poke`、`friend_poke`
+`send_private_msg`、`send_group_msg`、`send_msg`、`delete_msg`（真撤回）、`get_msg`、`get_msg_history`、`mark_msg_as_read`、`get_login_info`、`get_friend_list`、`get_stranger_info`、`send_like`、`get_group_list`、`get_group_info`、`get_group_info_simple`、`get_group_member_list`、`get_group_member_info`、`set_group_ban`、`set_group_whole_ban`、`set_group_card`、`set_group_name`、`set_group_avatar`、`can_send_image`、`can_send_record`、`get_version_info`、`get_status`、`get_cookies`、`get_csrf_token`、`get_credentials`、`clean_cache`、`get_group_msg_history`、`get_friend_msg_history`、`set_msg_emoji_like`、`fetch_emoji_like`、`group_poke`、`friend_poke`、`upload_private_file`（别名 `send_private_file`）、`upload_group_file`（别名 `send_group_file`）
 
 群管理类均做过可逆恢复验证（禁言→解禁、改名→改回、换头像→恢复原图）；内核返回非 0 时动作会失败，错误信息包含内核 code（OB11 retcode 为 1500）。
 

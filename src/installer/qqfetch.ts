@@ -34,6 +34,9 @@ export interface QQRelease {
 
 const CONFIG_URLS = [
     process.env.KATHERYNE_QQ_CONFIG_URL,
+    // Official SPA proxy endpoint (always fresh; direct CDN edges sometimes serve stale versions).
+    'https://im.qq.com/proxy/domain/qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json',
+    'https://qq-web.cdn-go.cn/im.qq.com_new/latest/rainbow/pcConfig.json',
     'https://cdn-go.cn/qq-web/im.qq.com_new/latest/rainbow/linuxConfig.js',
     'https://im.qq.com/rainbow/linuxConfig.js',
 ].filter(Boolean) as string[];
@@ -80,10 +83,12 @@ function dataRoot(): string {
 }
 
 async function fetchText(url: string): Promise<string> {
-    const res = await fetch(url, {
+    const bust = `${url.includes('?') ? '&' : '?'}t=${Date.now()}`;
+    const res = await fetch(`${url}${bust}`, {
         headers: {
             'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) KatheryneQQ-installer',
-            referer: 'https://im.qq.com/',
+            referer: 'https://im.qq.com/index/',
+            'cache-control': 'no-cache',
         },
         redirect: 'follow',
     });
@@ -91,7 +96,7 @@ async function fetchText(url: string): Promise<string> {
     return await res.text();
 }
 
-/** Parse the JSONP payload `var params= {...}` from linuxConfig.js. */
+/** Parse either pcConfig.json ({ Linux: { ... } }) or legacy linuxConfig.js JSONP. */
 export function parseLinuxConfig(js: string): Record<string, unknown> {
     const m = /params\s*=\s*(\{[\s\S]*?\})\s*;?\s*(?:typeof|$)/.exec(js);
     const raw = m ? m[1] : js.trim();
@@ -110,7 +115,11 @@ export function parseLinuxConfig(js: string): Record<string, unknown> {
         else if (c === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
     }
     const json = end > 0 ? raw.slice(0, end) : raw;
-    return JSON.parse(json) as Record<string, unknown>;
+    const parsed = JSON.parse(json) as Record<string, unknown>;
+    if (parsed && typeof parsed.Linux === 'object' && parsed.Linux !== null) {
+        return parsed.Linux as Record<string, unknown>;
+    }
+    return parsed;
 }
 
 /** Resolve the official AppImage for this machine (metadata or env override). */

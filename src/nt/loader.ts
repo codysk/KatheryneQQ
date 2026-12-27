@@ -125,6 +125,7 @@ export function resolveAppIdentity(packageInfo: QQPackageInfo, appDir: string): 
     }
     // Conservative fallback for recent Linux builds.
     const fallback: Record<string, string> = {
+        '3.2.36-55723': '537410844',
         '3.2.35-54395': '537403759',
     };
     return { appid: fallback[version] ?? '537246140', qua };

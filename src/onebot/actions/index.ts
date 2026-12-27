@@ -44,7 +44,7 @@ export interface ActionContext {
     /** Group member display name (card/nick) for @ rendering. */
     resolveMemberNickname(groupCode: string, uin: string): Promise<string | null>;
     // messaging
-    sendMessage(peer: PeerRef, elements: unknown[]): Promise<{ msgId: string; seq?: string }>;
+    sendMessage(peer: PeerRef, elements: unknown[]): Promise<{ msgId: string; seq?: string; fileId?: string }>;
     deleteMsg(peer: PeerRef, msgId: string): Promise<void>;
     getMsg(peer: PeerRef, msgId: string): Promise<Record<string, unknown>>;
     getMsgHistory(peer: PeerRef, msgId: string, count: number): Promise<Array<Record<string, unknown>>>;
@@ -418,6 +418,57 @@ const actions: Record<string, ActionHandler> = {
         if (!file) throw new ActionError(1400, 'file is required');
         return await ctx.getMedia(file);
     },
+    get_file: async (p, ctx) => {
+        const file = String(p.file ?? p.file_id ?? '');
+        if (!file) throw new ActionError(1400, 'file or file_id is required');
+        return await ctx.getMedia(file);
+    },
+    upload_group_file: async (p, ctx) => {
+        const gid = str(p, 'group_id');
+        const fileSrc = String(p.file ?? p.path ?? p.url ?? '').trim();
+        if (!fileSrc) throw new ActionError(1400, 'missing param: file');
+        const fileName = String(p.name ?? p.fileName ?? p.filename ?? '').trim();
+        const folderId = String(p.folder ?? p.folder_id ?? p.folderId ?? '').trim();
+        const r = await ctx.sendMessage(
+            { chatType: 2, peerUid: gid },
+            [{
+                elementType: 3,
+                fileElement: {
+                    fileName,
+                    filePath: fileSrc,
+                    fileSubUrl: String(p.url ?? '').trim(),
+                    folderId,
+                    fileSize: '0',
+                },
+            }],
+        );
+        return { message_id: r.msgId, file_id: r.fileId ?? null };
+    },
+    send_group_file: async (p, ctx) => await actions.upload_group_file(p, ctx),
+    upload_private_file: async (p, ctx) => {
+        const uid = await ensureUidOf(ctx, str(p, 'user_id'));
+        if (!uid) throw new ActionError(1400, `cannot resolve user ${String(p.user_id)} to uid`);
+        const isBuddy = ctx.isBuddy ? await ctx.isBuddy(uid) : true;
+        const peer: PeerRef = { chatType: isBuddy ? 1 : 100, peerUid: uid };
+        const fileSrc = String(p.file ?? p.path ?? p.url ?? '').trim();
+        if (!fileSrc) throw new ActionError(1400, 'missing param: file');
+        const fileName = String(p.name ?? p.fileName ?? p.filename ?? '').trim();
+        const r = await ctx.sendMessage(
+            peer,
+            [{
+                elementType: 3,
+                fileElement: {
+                    fileName,
+                    filePath: fileSrc,
+                    fileSubUrl: String(p.url ?? '').trim(),
+                    folderId: '',
+                    fileSize: '0',
+                },
+            }],
+        );
+        return { message_id: r.msgId, file_id: r.fileId ?? null };
+    },
+    send_private_file: async (p, ctx) => await actions.upload_private_file(p, ctx),
     set_restart: async (p, ctx) => {
         await ctx.restart(Number(p.delay ?? 0));
         return {};

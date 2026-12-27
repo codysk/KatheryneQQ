@@ -1,12 +1,12 @@
-# 主动 Poke（戳一戳）— QQ Linux 3.2.35-54395
+# 主动 Poke（戳一戳）— QQ Linux 3.2.35 / 3.2.36+
 
 ## 结论：可用
 
 - **发送**：`group_poke` / `friend_poke` 已实现，经 `NodeIKernelMSFService.sendMsfRequest`
-  二进制 SSO 通道发送 OIDB `0xED3_1`（群聊实测送达）。
+  二进制 SSO 通道发送 OIDB `0xED3_1`（群聊与私聊实测送达）。
 - **接收**：notice 事件 `poke` 完整可用（灰条 `jsonGrayTipElement` 解析）。
 
-## 工作原理（3.2.35 特有）
+## 工作原理（3.2.35+ 跨版本通用）
 
 三个必要条件，缺一包就被内核静默丢弃：
 
@@ -25,11 +25,10 @@
    `sendMsfRequest cmd:{} need add to cmd list call ulinzeng.` 丢弃。
    `OidbSvcTrpcTcp.0xED3_1` 不在表内 → 需要进程内 patch：
    - `src/native/memsync.c`（编译为 `native/katheryne_memsync.node`）通过
-     `dl_iterate_phdr` 定位 wrapper.node load bias，`mprotect` 白名单页可写，
-     把表 1 第 0 项（`QQClubComm.getNewFlag`，QQ 会员功能轮询，本进程用不到）
-     重指向 `OidbSvcTrpcTcp.0xED3_1`。
-   - 表 1 形如 `{char* ptr, size_t len} × 25 @ RVA 0x8e81538`（跨版本可能变化，
-     需按 `sendMsfRequest cmd:{} need add to cmd list` 字符串交叉引用重新定位）。
+     `dl_iterate_phdr` 读取 `wrapper.node` 的 `PT_LOAD` 与 `PT_GNU_RELRO` 段，
+     运行时动态定位 `"QQClubComm.getNewFlag\0"` 及 RELRO 中的 `{char* ptr, size_t len}`
+     白名单表项（`3.2.35-54395` 为 `0x8e81538`，`3.2.36-55723` 为 `0x8f9e798`，无需硬编码 RVA），
+     `mprotect` 白名单页可写后重指向 `OidbSvcTrpcTcp.0xED3_1`。
    - 原始项可通过 addon 的 `restore()` 恢复。
    - 打完补丁后立即把页权限恢复为 `r--`（RELRO 原状），`/proc/self/maps`
      不会出现异常的 `rw-p`。

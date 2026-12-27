@@ -18,7 +18,7 @@ if [ ! -f "$QQ_ROOT/resources/app/package.json" ]; then
     else
         echo "[katheryne] QQ installation not found at $QQ_ROOT" >&2
         echo "[katheryne] extract the QQ AppImage on the host first:" >&2
-        echo "[katheryne]   ./QQ_3.2.35_x86_64.AppImage --appimage-extract" >&2
+        echo "[katheryne]   ./QQ_3.2.36_x86_64.AppImage --appimage-extract" >&2
         echo "[katheryne] then mount the extracted root:" >&2
         echo "[katheryne]   -v \"\$PWD/squashfs-root\":/qq" >&2
         echo "[katheryne] or set KATHERYNE_AUTO_INSTALL=1 to download it instead" >&2

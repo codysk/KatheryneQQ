@@ -685,7 +685,7 @@ const ACTION_GROUPS = [
   { name: '消息与历史', list: ['get_msg', 'get_group_msg_history', 'get_friend_msg_history', 'get_msg_history', 'get_forward_msg'] },
   { name: '群组管理', list: ['get_group_list', 'get_group_info', 'get_group_info_simple', 'get_group_member_list', 'get_group_member_info', 'get_group_honor_info', 'set_group_card', 'set_group_name', 'set_group_ban', 'set_group_whole_ban', 'set_group_admin', 'set_group_kick', 'set_group_leave', 'set_group_avatar', 'set_group_add_request'] },
   { name: '好友与资料', list: ['get_login_info', 'get_friend_list', 'get_stranger_info', 'send_like', 'set_friend_add_request'] },
-  { name: '媒体与凭证', list: ['get_image', 'get_record', 'can_send_image', 'can_send_record', 'get_cookies', 'get_csrf_token', 'get_credentials'] },
+  { name: '媒体与文件', list: ['upload_group_file', 'send_group_file', 'upload_private_file', 'send_private_file', 'get_file', 'get_image', 'get_record', 'can_send_image', 'can_send_record', 'get_cookies', 'get_csrf_token', 'get_credentials'] },
   { name: '系统维护', list: ['get_status', 'get_version_info', 'clean_cache', 'set_restart'] },
 ];
 
@@ -721,6 +721,11 @@ const ACTION_TEMPLATES = {
   get_stranger_info:     { user_id: 10001 },
   send_like:             { user_id: 10001, times: 1 },
   set_friend_add_request:{ flag: '', approve: true, remark: '' },
+  upload_group_file:     { group_id: 169515070, file: 'base64://aGVsbG8K', name: 'hello.txt', folder: '' },
+  send_group_file:       { group_id: 169515070, file: 'base64://aGVsbG8K', name: 'hello.txt', folder: '' },
+  upload_private_file:   { user_id: 10001, file: 'base64://aGVsbG8K', name: 'hello.txt' },
+  send_private_file:     { user_id: 10001, file: 'base64://aGVsbG8K', name: 'hello.txt' },
+  get_file:              { file_id: '' },
   get_image:             { file: '' },
   get_record:            { file: '', out_format: 'mp3' },
   get_cookies:           { domain: 'qun.qq.com' },
